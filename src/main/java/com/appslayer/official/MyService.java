@@ -362,48 +362,11 @@ public class MyService extends Service {
     }
 
     public String getThermalByType(String type) {
-        int zone = -1;
-        if (type.equals("cpu")) {
-            zone = this.cpuZone;
-        } else if (type.equals("gpu")) {
-            zone = this.gpuZone;
-        } else if (type.equals("battery")) {
-            zone = this.batteryZone;
-        }
-        if (zone != -1) {
-            try {
-                BufferedReader reader = new BufferedReader(new FileReader("/sys/class/thermal/thermal_zone" + zone + "/temp"));
-                String value = reader.readLine();
-                reader.close();
-                if (value != null) {
-                    return (Integer.parseInt(value.trim()) / 1000) + "°C";
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        for (int i = 0; i < 20; i++) {
-            try {
-                File file = new File("/sys/class/thermal/thermal_zone" + i + "/type");
-                if (file.exists()) {
-                    BufferedReader typeReader = new BufferedReader(new FileReader(file));
-                    String typeValue = typeReader.readLine();
-                    typeReader.close();
-                    if (typeValue != null && typeValue.toLowerCase().contains(type)) {
-                        BufferedReader tempReader = new BufferedReader(new FileReader("/sys/class/thermal/thermal_zone" + i + "/temp"));
-                        String tempValue = tempReader.readLine();
-                        tempReader.close();
-                        if (tempValue != null) {
-                            return (Integer.parseInt(tempValue.trim()) / 1000) + "°C";
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        // Plain zone reads found nothing: on ROMs where SELinux
-        // blocks the app from the thermal nodes, SystemStats' shared
-        // enumeration (plain files, then the root-shell dump) can
-        // still answer.
+        // One thermal implementation for the whole app: SystemStats
+        // picks the zone deterministically and PureCalc applies the
+        // single scaling rule (>= 1000 means millidegrees). This
+        // method used to divide by 1000 unconditionally, which read
+        // 0°C on kernels that report plain degrees.
         Integer viaStats = SystemStats.thermalTempByLabel(type);
         if (viaStats != null) {
             return viaStats + "°C";

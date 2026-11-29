@@ -243,6 +243,12 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(MainActivity.this, FloatingMonitorActivity.class));
             }
         });
+        findViewById(R.id.rowDeviceInfo).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, DeviceInfoActivity.class));
+            }
+        });
         findViewById(R.id.rowLanguage).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

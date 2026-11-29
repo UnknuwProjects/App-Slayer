@@ -70,6 +70,9 @@ public class BatteryInfoActivity extends Activity {
     private TextView battSessionMahValue;
     private android.widget.LinearLayout battSessionsList;
     private TextView battSessionEmpty;
+    private TextView battCyclesValue;
+    private TextView battTechValue;
+    private TextView battAlarmValue;
 
     // Last capacity outcome written to the log (the screen
     // re-gathers its snapshot every couple of seconds; the log only
@@ -122,6 +125,71 @@ public class BatteryInfoActivity extends Activity {
         battSessionMahValue = (TextView) findViewById(R.id.battSessionMahValue);
         battSessionsList = (android.widget.LinearLayout) findViewById(R.id.battSessionsList);
         battSessionEmpty = (TextView) findViewById(R.id.battSessionEmpty);
+        battCyclesValue = (TextView) findViewById(R.id.battCyclesValue);
+        battTechValue = (TextView) findViewById(R.id.battTechValue);
+        battAlarmValue = (TextView) findViewById(R.id.battAlarmValue);
+        updateAlarmLabel();
+        findViewById(R.id.battAlarmRow).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleAlarmTarget();
+            }
+        });
+        findViewById(R.id.battShareSessions).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareChargeSessions();
+            }
+        });
+    }
+
+    // Charge alarm target cycles Off -> 80 -> 90 -> 100 -> Off.
+    private void cycleAlarmTarget() {
+        int target = prefs.getInt(PrefsKeys.CHARGE_ALARM_TARGET, 0);
+        int next = target == 0 ? 80 : target == 80 ? 90 : target == 90 ? 100 : 0;
+        prefs.edit().putInt(PrefsKeys.CHARGE_ALARM_TARGET, next)
+                .putBoolean(PrefsKeys.CHARGE_ALARM_FIRED, false).apply();
+        updateAlarmLabel();
+    }
+
+    private void updateAlarmLabel() {
+        if (battAlarmValue == null || prefs == null) {
+            return;
+        }
+        int target = prefs.getInt(PrefsKeys.CHARGE_ALARM_TARGET, 0);
+        battAlarmValue.setText(target == 0 ? getString(R.string.batt_alarm_off) : target + "%");
+    }
+
+    // Shares the recorded charge sessions as plain text.
+    private void shareChargeSessions() {
+        final android.content.Context context = this;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                StringBuilder sb = new StringBuilder();
+                sb.append(getString(R.string.dialog_battery_title)).append("\n");
+                for (ChargeSessions.Record record : ChargeSessions.list(context)) {
+                    String date = new SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+                            .format(new Date(record.startMs));
+                    sb.append(date).append(" · ")
+                            .append(record.startLevel).append("% -> ")
+                            .append(record.endLevel).append("% · ")
+                            .append(record.mahAdded >= 0 ? record.mahAdded + " mAh" : "—")
+                            .append("\n");
+                }
+                final String text = sb.toString();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Intent share = new Intent(Intent.ACTION_SEND);
+                        share.setType("text/plain");
+                        share.putExtra(Intent.EXTRA_TEXT, text);
+                        startActivity(Intent.createChooser(share,
+                                getString(R.string.share_title)));
+                    }
+                });
+            }
+        }).start();
     }
 
     @Override
@@ -247,6 +315,12 @@ public class BatteryInfoActivity extends Activity {
         battEstFullValue.setText(info.estFull);
         battEstLeftValue.setText(info.estEmpty);
         battRealCapValue.setText(info.realCapText);
+        if (battCyclesValue != null) {
+            battCyclesValue.setText(info.cyclesText);
+        }
+        if (battTechValue != null) {
+            battTechValue.setText(info.techText);
+        }
         battLastCalcValue.setText(info.lastCalcText);
     }
 
@@ -336,6 +410,8 @@ public class BatteryInfoActivity extends Activity {
         String estFull;
         String estEmpty;
         String realCapText;
+        String cyclesText;
+        String techText;
         String realHealthText;
         String lastCalcText;
         // The health card's big number and its basis line: the
@@ -380,6 +456,22 @@ public class BatteryInfoActivity extends Activity {
                 break;
         }
 
+        String techText = batteryIntent != null
+                ? batteryIntent.getStringExtra("technology") : null;
+        int cycles = -1;
+        if (batteryIntent != null && android.os.Build.VERSION.SDK_INT >= 34) {
+            cycles = batteryIntent.getIntExtra("cycle_count", -1);
+        }
+        if (cycles < 0) {
+            String raw = readPlainFile("/sys/class/power_supply/battery/cycle_count");
+            if (raw == null) {
+                raw = readPlainFile("/sys/class/power_supply/bms/cycle_count");
+            }
+            Long parsed = PureCalc.parseRawLong(raw);
+            if (parsed != null && parsed >= 0 && parsed < 100000) {
+                cycles = parsed.intValue();
+            }
+        }
         final int designMah = readCapacityMah("charge_full_design", "energy_full_design",
                 "POWER_SUPPLY_CHARGE_FULL_DESIGN=");
         final String designSource = lastCapacitySource;
@@ -496,8 +588,12 @@ public class BatteryInfoActivity extends Activity {
             }
         }
 
-        int realCap = prefs.getInt("real_capacity_mah", 0);
-        int realHealth = prefs.getInt("real_health_percent", 0);
+        // Estimates stored by the pre-6.4.0 monitor used a formula
+        // with the wrong units; only values from the charge-counter
+        // estimator count, older ones are ignored (shown as waiting).
+        boolean estimatorV2 = prefs.getBoolean("real_estimator_v2", false);
+        int realCap = estimatorV2 ? prefs.getInt("real_capacity_mah", 0) : 0;
+        int realHealth = estimatorV2 ? prefs.getInt("real_health_percent", 0) : 0;
         long lastTime = prefs.getLong("real_last_calc", 0);
         String lastCalc = lastTime > 0
                 ? new SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(new Date(lastTime))
@@ -516,6 +612,8 @@ public class BatteryInfoActivity extends Activity {
         info.estFull = estFull;
         info.estEmpty = estEmpty;
         info.realCapText = realCap > 0 ? realCap + " mAh" : context.getString(R.string.waiting_data);
+        info.cyclesText = cycles >= 0 ? String.valueOf(cycles) : "—";
+        info.techText = techText != null && !techText.isEmpty() ? techText : "—";
         info.realHealthText = realCap > 0 ? realHealth + "%" : context.getString(R.string.waiting_data);
         info.lastCalcText = lastCalc;
         if (realCap > 0 && realHealth > 0) {

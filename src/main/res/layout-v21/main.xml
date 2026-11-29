@@ -77,6 +77,11 @@
             <TextView android:text="@string/row_battery_info" android:textColor="#ffffff" android:textSize="15sp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="14dp" android:layout_marginStart="14dp"/>
         </LinearLayout>
 
+        <LinearLayout android:id="@+id/rowDeviceInfo" android:orientation="horizontal" android:background="@drawable/card_background" android:padding="14dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center_vertical">
+            <ImageView android:src="@drawable/ic_monitor" android:layout_width="26dp" android:layout_height="26dp"/>
+            <TextView android:text="@string/row_device_info" android:textColor="#ffffff" android:textSize="15sp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="14dp" android:layout_marginStart="14dp"/>
+        </LinearLayout>
+
         <LinearLayout android:id="@+id/rowNotificationToggle" android:orientation="horizontal" android:background="@drawable/card_background" android:padding="14dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center_vertical">
             <ImageView android:src="@drawable/ic_bell" android:layout_width="26dp" android:layout_height="26dp"/>
             <TextView android:text="@string/row_notifications" android:textColor="#ffffff" android:textSize="15sp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="14dp" android:layout_marginStart="14dp"/>

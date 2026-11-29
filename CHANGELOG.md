@@ -2,6 +2,14 @@
 
 # Changelog
 
+## 6.4.0
+- New Device Info screen: live CPU per core, GPU load, memory, storage, display, network, sensors, codecs and DRM.
+- Battery numbers are more accurate now: real capacity, current, temperature and signal.
+- New charge alarm at 80%, 90% or 100%.
+- Battery info now shows cycle count and battery technology.
+- FPS and charge sessions can be shared as text.
+- Installs over 6.3.11, no need to uninstall.
+
 ## 6.3.11
 - Fixed the Floating Monitor switches rendering as half pills on some phones — the knob is now drawn as part of the track, so on and off both show a complete pill.
 - Installs over 6.3.10, no need to uninstall.

@@ -27,8 +27,6 @@ import java.util.Locale;
 
 public class FloatingMonitorActivity extends Activity {
 
-    private boolean isCharging = false;
-    private long lastChargeTime = 0;
     private SharedPreferences prefs;
 
     // Temperature sensor list refresher, alive only while this
@@ -1041,9 +1039,6 @@ public class FloatingMonitorActivity extends Activity {
         });
     }
 
-    private String readBatteryValueFromUevent(String key) {
-        return readUeventValue("/sys/class/power_supply/battery/", key);
-    }
 
     private String readUeventValue(String dir, String key) {
         BufferedReader reader = null;
@@ -1074,66 +1069,62 @@ public class FloatingMonitorActivity extends Activity {
     private static boolean chargingMonitorRunning = false;
 
     private void startChargingMonitor() {
-        // One sampler per process: this screen can be opened again and
-        // again, and every extra thread would add the charge current a
-        // second time and corrupt the capacity estimate.
+        // Real-capacity estimate, rebuilt in 6.4.0. The old monitor
+        // summed instantaneous current samples once a minute and
+        // treated their average as accumulated mAh — a dimensional
+        // error that made the "real health" figure depend mostly on
+        // how long the charge took. ChargeSessions already records
+        // each session's charge-counter delta (mAh that really
+        // entered the battery) and level delta, so the estimate is
+        // now derived from the best recorded session: the one
+        // covering the widest level range. No extra polling thread:
+        // one pass over the stored sessions when this screen opens.
         synchronized (FloatingMonitorActivity.class) {
             if (chargingMonitorRunning) {
                 return;
             }
             chargingMonitorRunning = true;
         }
+        final android.content.Context appContext = getApplicationContext();
         new Thread(new Runnable() {
             @Override
             public void run() {
-                while (true) {
-                    try {
-                        Intent batteryIntent = registerReceiver(null, new IntentFilter("android.intent.action.BATTERY_CHANGED"));
-                        int status = batteryIntent != null ? batteryIntent.getIntExtra("status", 1) : 1;
-                        int level = batteryIntent != null ? batteryIntent.getIntExtra("level", 0) : 0;
-                        boolean chargingNow = status == 2 || status == 5;
-                        if (chargingNow && !isCharging) {
-                            isCharging = true;
-                            lastChargeTime = System.currentTimeMillis();
-                        } else if (!chargingNow && isCharging) {
-                            isCharging = false;
-                            int totalMah = prefs.getInt("total_mah", 0);
-                            int steps = prefs.getInt("charge_steps", 0);
-                            if (totalMah > 0 && steps > 0 && level >= 95) {
-                                int avgMah = totalMah / steps;
-                                int designMah = 0;
-                                String designStr = readBatteryValueFromUevent("POWER_SUPPLY_CHARGE_FULL_DESIGN=");
-                                if (designStr != null) {
-                                    designMah = Integer.parseInt(designStr) / 1000;
-                                }
-                                if (designMah > 0) {
-                                    int realCap = (avgMah * 100) / Math.max(1, level);
-                                    int realHealth = (realCap * 100) / designMah;
-                                    if (realCap > 500 && realCap < designMah * 1.2d) {
-                                        prefs.edit()
-                                                .putInt("real_capacity_mah", realCap)
-                                                .putInt("real_health_percent", realHealth)
-                                                .putLong("real_last_calc", System.currentTimeMillis())
-                                                .putInt("total_mah", 0)
-                                                .putInt("charge_steps", 0)
-                                                .apply();
-                                    }
-                                }
-                            }
+                try {
+                    int designMah = BatteryInfoActivity.readCapacityMah(
+                            "charge_full_design", "energy_full_design",
+                            "POWER_SUPPLY_CHARGE_FULL_DESIGN=");
+                    ChargeSessions.Record best = null;
+                    for (ChargeSessions.Record record : ChargeSessions.list(appContext)) {
+                        if (record.inProgress || record.mahAdded <= 0) {
+                            continue;
                         }
-                        if (isCharging) {
-                            Integer currentMa = SystemStats.readBatteryCurrentMa();
-                            int mA = currentMa != null ? currentMa : 0;
-                            int total = prefs.getInt("total_mah", 0) + mA;
-                            int steps = prefs.getInt("charge_steps", 0) + 1;
-                            prefs.edit().putInt("total_mah", total).putInt("charge_steps", steps).apply();
+                        int delta = record.endLevel - record.startLevel;
+                        if (delta < 5) {
+                            continue;
                         }
-                        Thread.sleep(60000);
-                    } catch (Exception e) {
-                        try {
-                            Thread.sleep(60000);
-                        } catch (InterruptedException ignored) {
+                        if (best == null
+                                || delta > best.endLevel - best.startLevel) {
+                            best = record;
                         }
+                    }
+                    if (best != null) {
+                        Integer estimate = PureCalc.estimateCapacityMah(
+                                best.mahAdded, best.endLevel - best.startLevel,
+                                designMah > 0 ? designMah : 0);
+                        if (estimate != null && designMah > 0) {
+                            int health = Math.round(estimate * 100.0f / designMah);
+                            prefs.edit()
+                                    .putInt("real_capacity_mah", estimate)
+                                    .putInt("real_health_percent", health)
+                                    .putLong("real_last_calc", best.endMs)
+                                    .putBoolean("real_estimator_v2", true)
+                                    .apply();
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    synchronized (FloatingMonitorActivity.class) {
+                        chargingMonitorRunning = false;
                     }
                 }
             }

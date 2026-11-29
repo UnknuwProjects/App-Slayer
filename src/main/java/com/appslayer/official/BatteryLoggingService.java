@@ -89,6 +89,7 @@ public class BatteryLoggingService extends Service {
             public void onReceive(Context context, Intent intent) {
                 BatteryHistory.record(getApplicationContext(), intent);
                 ChargeSessions.onBatteryEvent(getApplicationContext(), intent);
+                checkChargeAlarm(intent);
             }
         };
         registerReceiver(batteryReceiver,
@@ -100,6 +101,80 @@ public class BatteryLoggingService extends Service {
         BatteryHistory.record(getApplicationContext(), sticky);
         ChargeSessions.onBatteryEvent(getApplicationContext(), sticky);
         BatteryHistory.prune(getApplicationContext());
+    }
+
+    // Charge alarm: when charging reaches the user's target
+    // (80/90/100, picked in Battery Info), post one notification
+    // and vibrate — once per charging session; unplugging re-arms
+    // it. Runs inside this existing service, no new service.
+    private void checkChargeAlarm(Intent intent) {
+        try {
+            android.content.SharedPreferences prefs =
+                    android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+            int target = prefs.getInt(PrefsKeys.CHARGE_ALARM_TARGET, 0);
+            if (target <= 0) {
+                return;
+            }
+            int rawLevel = intent.getIntExtra("level", -1);
+            int scale = intent.getIntExtra("scale", 100);
+            int level = rawLevel >= 0 && scale > 0 ? rawLevel * 100 / scale : -1;
+            int plugged = intent.getIntExtra("plugged", 0);
+            int status = intent.getIntExtra("status", 1);
+            boolean charging = plugged != 0 && (status == 2 || status == 5);
+            if (!charging) {
+                if (prefs.getBoolean(PrefsKeys.CHARGE_ALARM_FIRED, false)) {
+                    prefs.edit().putBoolean(PrefsKeys.CHARGE_ALARM_FIRED, false).apply();
+                }
+                return;
+            }
+            if (level >= target && !prefs.getBoolean(PrefsKeys.CHARGE_ALARM_FIRED, false)) {
+                prefs.edit().putBoolean(PrefsKeys.CHARGE_ALARM_FIRED, true).apply();
+                postChargeAlarm(target);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void postChargeAlarm(int target) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel("AppSlayerChargeAlarm",
+                    getString(R.string.charge_alarm_channel),
+                    NotificationManager.IMPORTANCE_HIGH);
+            NotificationManager manager = (NotificationManager) getSystemService("notification");
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+        Intent open = new Intent(this, BatteryInfoActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pending = PendingIntent.getActivity(this, 5, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= 26) {
+            builder = new Notification.Builder(this, "AppSlayerChargeAlarm");
+        } else {
+            builder = new Notification.Builder(this);
+            builder.setPriority(Notification.PRIORITY_HIGH);
+        }
+        Notification notification = builder
+                .setContentTitle(getString(R.string.charge_alarm_title, target))
+                .setContentText(getString(R.string.charge_alarm_text))
+                .setSmallIcon(R.drawable.ic_stat_notify)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build();
+        NotificationManager manager = (NotificationManager) getSystemService("notification");
+        if (manager != null) {
+            manager.notify(5, notification);
+        }
+        try {
+            android.os.Vibrator vibrator = (android.os.Vibrator) getSystemService("vibrator");
+            if (vibrator != null) {
+                vibrator.vibrate(400);
+            }
+        } catch (Exception ignored) {
+        }
+        DiagLog.log("BATT", "charge alarm fired at target " + target + "%");
     }
 
     @Override

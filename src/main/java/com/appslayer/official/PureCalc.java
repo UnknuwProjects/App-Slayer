@@ -671,6 +671,321 @@ public final class PureCalc {
         return new double[]{floor, ceil};
     }
 
+
+    // ------------------------------------------------------------------
+    // 6.4.0 helpers. Everything here is pure and string-in/value-out
+    // so the JVM tests can exercise the exact production logic with
+    // realistic sample data before a build.
+    // ------------------------------------------------------------------
+
+    // Full-charge capacity estimate from a charge session, the
+    // AccuBattery-style way: the charge counter's own delta (mAh that
+    // really entered the battery) divided by the level delta it
+    // covered, scaled to 100%. Sessions covering less than 5% are too
+    // noisy to say anything, and the result must land in a plausible
+    // phone range (and, when the design capacity is known, not far
+    // above it) or the caller gets null and shows a dash.
+    public static Integer estimateCapacityMah(int deltaMah, int deltaLevelPercent, int designMah) {
+        if (deltaMah <= 0 || deltaLevelPercent < 5 || deltaLevelPercent > 100) {
+            return null;
+        }
+        long estimate = Math.round(deltaMah * 100.0d / deltaLevelPercent);
+        if (estimate < 500 || estimate > 30000) {
+            return null;
+        }
+        if (designMah > 0 && estimate > designMah * 1.2d) {
+            return null;
+        }
+        return (int) estimate;
+    }
+
+    // Battery current from a raw source value, keeping the sign the
+    // source reported (negative = discharging on most fuel gauges).
+    // BatteryManager's CURRENT_NOW is defined in microamps, so that
+    // source is unambiguous. A sysfs current_now node is *usually*
+    // microamps too, but some drivers report milliamps: values whose
+    // magnitude is far beyond any phone current in mA (> 20000) can
+    // only be microamps, and small values are read as mA — a 10 mA
+    // idle draw in microamps (10000) still lands on the right side
+    // of the line for every realistic charging/discharging current.
+    public static int currentMaFromRaw(long raw, boolean microUnits) {
+        if (microUnits) {
+            return (int) (raw / 1000);
+        }
+        long abs = Math.abs(raw);
+        return (int) (abs > 20000 ? raw / 1000 : raw);
+    }
+
+    // One /proc/stat cpu line parsed to its jiffy counters.
+    // Field order: user nice system idle iowait irq softirq steal
+    // guest guest_nice. Null on garbage.
+    public static long[] parseCpuStatLine(String line) {
+        if (line == null) {
+            return null;
+        }
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 5 || !parts[0].startsWith("cpu")) {
+            return null;
+        }
+        long[] out = new long[parts.length - 1];
+        try {
+            for (int i = 1; i < parts.length; i++) {
+                out[i - 1] = Long.parseLong(parts[i]);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return out;
+    }
+
+    // Load % between two counter snapshots of the same cpu line.
+    // guest/guest_nice are already included in user/nice by the
+    // kernel, so they are excluded from the total (counting them
+    // double-counts). Idle is idle+iowait. -1 when the snapshots
+    // cannot be compared.
+    public static int cpuLoadPercent(long[] prev, long[] cur) {
+        if (prev == null || cur == null || prev.length < 5 || cur.length < 5) {
+            return -1;
+        }
+        long prevTotal = 0, curTotal = 0;
+        int fields = Math.min(8, Math.min(prev.length, cur.length));
+        for (int i = 0; i < fields; i++) {
+            prevTotal += prev[i];
+            curTotal += cur[i];
+        }
+        long totalDelta = curTotal - prevTotal;
+        if (totalDelta <= 0) {
+            return -1;
+        }
+        long idleDelta = (cur[3] + cur[4]) - (prev[3] + prev[4]);
+        long busy = totalDelta - idleDelta;
+        return (int) Math.max(0, Math.min(100, busy * 100 / totalDelta));
+    }
+
+    // Frame deltas (ns) with the outliers removed, for the
+    // SurfaceFlinger latency path: non-positive deltas, idle gaps
+    // over 500 ms (the screen sat still; that is not a frame rate)
+    // and deltas beyond 3x the median (stale buffer boundaries) are
+    // dropped. Order is preserved.
+    public static long[] filterFrameDeltasNs(long[] deltasNs) {
+        if (deltasNs == null) {
+            return new long[0];
+        }
+        java.util.List<Long> positive = new java.util.ArrayList<>();
+        for (long d : deltasNs) {
+            if (d > 0 && d <= 500_000_000L) {
+                positive.add(d);
+            }
+        }
+        if (positive.isEmpty()) {
+            return new long[0];
+        }
+        long[] sorted = new long[positive.size()];
+        for (int i = 0; i < sorted.length; i++) {
+            sorted[i] = positive.get(i);
+        }
+        java.util.Arrays.sort(sorted);
+        long median = sorted[sorted.length / 2];
+        long cap = median > 0 ? median * 3 : 500_000_000L;
+        java.util.List<Long> kept = new java.util.ArrayList<>();
+        for (long d : positive) {
+            if (d <= cap) {
+                kept.add(d);
+            }
+        }
+        long[] out = new long[kept.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = kept.get(i);
+        }
+        return out;
+    }
+
+    // FPS from raw frame deltas after outlier filtering. NaN when
+    // fewer than two usable deltas remain.
+    public static double fpsFromFrameDeltasNs(long[] deltasNs) {
+        long[] kept = filterFrameDeltasNs(deltasNs);
+        if (kept.length < 2) {
+            return Double.NaN;
+        }
+        long total = 0;
+        for (long d : kept) {
+            total += d;
+        }
+        double avgNs = total / (double) kept.length;
+        return avgNs > 0 ? 1_000_000_000.0d / avgNs : Double.NaN;
+    }
+
+    // Deterministic thermal-zone choice. Readings are considered in
+    // zone-index order; a zone whose type matches an earlier
+    // preference keyword for the kind wins over a later keyword, and
+    // the lowest index breaks ties — the choice can no longer depend
+    // on filesystem enumeration order. kind is "cpu" or "gpu".
+    // Returns the reading's index in the list, or -1.
+    public static int pickThermalIndex(java.util.List<ThermalReading> readings, String kind) {
+        if (readings == null || kind == null) {
+            return -1;
+        }
+        String[] prefs = "cpu".equals(kind)
+                ? new String[]{"cpu-0", "cpu0", "cpuss-0", "cpuss", "cpu"}
+                : new String[]{"gpu-0", "gpu0", "gpuss-0", "gpuss", "gpu", "kgsl"};
+        int best = -1;
+        int bestPref = Integer.MAX_VALUE;
+        int bestZone = Integer.MAX_VALUE;
+        for (int i = 0; i < readings.size(); i++) {
+            ThermalReading r = readings.get(i);
+            String name = r.name.toLowerCase(Locale.US);
+            for (int p = 0; p < prefs.length; p++) {
+                if (name.contains(prefs[p])) {
+                    if (p < bestPref || (p == bestPref && r.index < bestZone)) {
+                        best = i;
+                        bestPref = p;
+                        bestZone = r.index;
+                    }
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
+    // zram mm_stat: "orig_data_size compr_data_size mem_used_total
+    // mem_limit mem_used_max same_pages pages_compacted huge_pages"
+    // (byte counts first). Returns {orig, compressed, memUsed} or
+    // null.
+    public static long[] parseMmStat(String content) {
+        if (content == null) {
+            return null;
+        }
+        String[] parts = content.trim().split("\\s+");
+        if (parts.length < 3) {
+            return null;
+        }
+        try {
+            return new long[]{Long.parseLong(parts[0]), Long.parseLong(parts[1]),
+                    Long.parseLong(parts[2])};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // One /proc/pressure/* file's avg10 value ("some avg10=0.12
+    // avg60=... total=..."), or null.
+    public static Double parsePressureAvg10(String content) {
+        if (content == null) {
+            return null;
+        }
+        for (String line : content.split("\n")) {
+            String t = line.trim();
+            if (!t.startsWith("some")) {
+                continue;
+            }
+            for (String token : t.split("\\s+")) {
+                if (token.startsWith("avg10=")) {
+                    try {
+                        return Double.parseDouble(token.substring("avg10=".length()));
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    // cpufreq time_in_state ("freq time" lines, freq in kHz, time in
+    // clock ticks) summarised as the top entries by share, e.g.
+    // "1800 MHz 42% · 1400 MHz 25%". Empty string on garbage.
+    public static String summarizeTimeInState(String content, int limit) {
+        if (content == null || limit <= 0) {
+            return "";
+        }
+        java.util.List<long[]> rows = new java.util.ArrayList<>();
+        long total = 0;
+        for (String line : content.split("\n")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length < 2) {
+                continue;
+            }
+            try {
+                long freq = Long.parseLong(parts[0]);
+                long time = Long.parseLong(parts[1]);
+                if (freq > 0 && time >= 0) {
+                    rows.add(new long[]{freq, time});
+                    total += time;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (rows.isEmpty() || total <= 0) {
+            return "";
+        }
+        rows.sort((a, b) -> Long.compare(b[1], a[1]));
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(limit, rows.size());
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(" · ");
+            }
+            sb.append(rows.get(i)[0] / 1000).append(" MHz ")
+                    .append(Math.round(rows.get(i)[1] * 100.0d / total)).append("%");
+        }
+        return sb.toString();
+    }
+
+    // Throughput for display: B/s, KB/s, MB/s with one decimal past
+    // bytes.
+    public static String formatBytesPerSec(long bytesPerSec) {
+        if (bytesPerSec < 0) {
+            return "—";
+        }
+        if (bytesPerSec < 1024) {
+            return bytesPerSec + " B/s";
+        }
+        if (bytesPerSec < 1024 * 1024) {
+            return String.format(Locale.US, "%.1f KB/s", bytesPerSec / 1024.0d);
+        }
+        return String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1048576.0d);
+    }
+
+    // Core indices grouped into clusters by equal max frequency
+    // (cores sharing a max freq share a cpufreq policy on the
+    // devices this app targets). Groups are ordered by max freq
+    // ascending; unknown (-1) max freqs form their own last group.
+    public static int[][] groupCoresByMaxFreq(long[] maxFreqKhz) {
+        if (maxFreqKhz == null || maxFreqKhz.length == 0) {
+            return new int[0][];
+        }
+        java.util.TreeMap<Long, java.util.List<Integer>> byFreq = new java.util.TreeMap<>();
+        for (int i = 0; i < maxFreqKhz.length; i++) {
+            Long key = maxFreqKhz[i];
+            java.util.List<Integer> list = byFreq.get(key);
+            if (list == null) {
+                list = new java.util.ArrayList<>();
+                byFreq.put(key, list);
+            }
+            list.add(i);
+        }
+        int[][] out = new int[byFreq.size()][];
+        int g = 0;
+        for (java.util.List<Integer> list : byFreq.values()) {
+            out[g] = new int[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                out[g][i] = list.get(i);
+            }
+            g++;
+        }
+        return out;
+    }
+
+    // Signal level (TelephonyManager SignalStrength.getLevel(),
+    // 0..4) as a percent. -1 in, -1 out.
+    public static int signalLevelPercent(int level) {
+        if (level < 0) {
+            return -1;
+        }
+        return Math.min(4, level) * 25;
+    }
+
     // ------------------------------------------------------------------
     // Charge sessions. The battery logging stream reports plug state
     // and level as they change; a session runs from plug-in to

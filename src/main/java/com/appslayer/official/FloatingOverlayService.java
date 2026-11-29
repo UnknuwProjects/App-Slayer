@@ -568,6 +568,7 @@ public class FloatingOverlayService extends Service {
                     if (signalStrength == null) {
                         return;
                     }
+                    try { SystemStats.updateCachedSignalLevel(signalStrength.getLevel()); } catch (Exception ignored) {}
                     for (android.telephony.CellSignalStrength strength : signalStrength.getCellSignalStrengths()) {
                         int dbm = strength.getDbm();
                         if (dbm >= -150 && dbm <= -30) {

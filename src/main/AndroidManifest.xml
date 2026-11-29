@@ -71,6 +71,11 @@
             android:theme="@android:style/Theme.Holo.Light.DarkActionBar" />
 
         <activity
+            android:name="com.appslayer.official.DeviceInfoActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Holo.Light.DarkActionBar" />
+
+        <activity
             android:name="com.appslayer.official.BatteryInfoActivity"
             android:exported="false"
             android:launchMode="singleTop"

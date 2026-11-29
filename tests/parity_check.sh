@@ -758,6 +758,35 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 6.4.0: accuracy fixes and new features.
+check "capacity estimate from charge-counter delta" "$SRC/PureCalc.java" 'estimateCapacityMah'
+check "charging monitor uses charge sessions" "$SRC/FloatingMonitorActivity.java" 'ChargeSessions.list(appContext)'
+check "old estimator pref gated" "$SRC/BatteryInfoActivity.java" 'real_estimator_v2'
+check "gpu devfreq discovery" "$SRC/SystemStats.java" 'discoverGpu'
+check "gpu real load reader" "$SRC/SystemStats.java" 'readGpuLoadPercent'
+check "gpu freqs are long" "$SRC/SystemStats.java" 'public static long[] readGpuFreqs()'
+check "thermal picker in PureCalc" "$SRC/PureCalc.java" 'pickThermalIndex'
+check "myservice thermal delegates" "$SRC/MyService.java" 'SystemStats.thermalTempByLabel(type)'
+check "battery current signed reader" "$SRC/SystemStats.java" 'readBatteryCurrentSignedMa'
+check "current fallback path list" "$SRC/SystemStats.java" 'CURRENT_PATHS'
+check "per-core load tracker" "$SRC/SystemStats.java" 'class CpuLoadTracker'
+check "signal level percent" "$SRC/SystemStats.java" 'PureCalc.signalLevelPercent'
+check "fps outlier filter wired" "$SRC/SystemStats.java" 'PureCalc.fpsFromFrameDeltasNs'
+check "device info activity exists" "$SRC/DeviceInfoActivity.java" 'class DeviceInfoActivity'
+check "device info in manifest" "src/main/AndroidManifest.xml" 'DeviceInfoActivity'
+check "device info row in main layout" "src/main/res/layout/main.xml" 'rowDeviceInfo'
+check "device info row in v21 main layout" "src/main/res/layout-v21/main.xml" 'rowDeviceInfo'
+check "device info row wired" "$SRC/MainActivity.java" 'R.id.rowDeviceInfo'
+check "charge alarm pref key" "$SRC/PrefsKeys.java" 'CHARGE_ALARM_TARGET'
+check "charge alarm in logging service" "$SRC/BatteryLoggingService.java" 'checkChargeAlarm'
+check "battery cycles row" "src/main/res/layout/activity_battery_info.xml" 'battCyclesValue'
+check "battery cycles row v21" "src/main/res/layout-v21/activity_battery_info.xml" 'battCyclesValue'
+check "battery share sessions button" "src/main/res/layout/activity_battery_info.xml" 'battShareSessions'
+check "fps sessions share menu" "$SRC/FpsSessionsActivity.java" 'fps_share_all'
+check "fps report share menu" "$SRC/FpsReportActivity.java" 'shownSession'
+check "version is 6.4.0" "build.gradle" "versionName '6.4.0'"
+check "version code is 715" "build.gradle" "versionCode 715"
+
 # Per-key format-specifier parity across all locales: every key in
 # every locale must carry the same multiset of format specifiers
 # (index + conversion) as the Indonesian base, so a translation can

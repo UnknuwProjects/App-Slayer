@@ -103,6 +103,21 @@ sources and is refreshed in place by id about every 2 s. -->
                 <TextView android:id="@+id/battEstLeftValue" android:textSize="14sp" android:textColor="#ffffff" android:gravity="end" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
             </LinearLayout>
         </LinearLayout>
-        <TextView android:id="@+id/battNotesText" android:textSize="12sp" android:textColor="#9aa0a6" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="@string/battery_notes"/>
+                <LinearLayout android:orientation="vertical" android:background="@drawable/card_background" android:padding="12dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp">
+            <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp">
+                <TextView android:textSize="14sp" android:textColor="#9aa0a6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/batt_label_cycles"/>
+                <TextView android:id="@+id/battCyclesValue" android:textSize="14sp" android:textColor="#ffffff" android:gravity="end" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            </LinearLayout>
+            <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp">
+                <TextView android:textSize="14sp" android:textColor="#9aa0a6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/batt_label_technology"/>
+                <TextView android:id="@+id/battTechValue" android:textSize="14sp" android:textColor="#ffffff" android:gravity="end" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/battAlarmRow" android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp">
+                <TextView android:textSize="14sp" android:textColor="#9aa0a6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/batt_label_charge_alarm"/>
+                <TextView android:id="@+id/battAlarmValue" android:textSize="14sp" android:textColor="#4caf50" android:gravity="end" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            </LinearLayout>
+            <Button android:id="@+id/battShareSessions" android:text="@string/share_sessions" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+        </LinearLayout>
+<TextView android:id="@+id/battNotesText" android:textSize="12sp" android:textColor="#9aa0a6" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="@string/battery_notes"/>
     </LinearLayout>
 </ScrollView>

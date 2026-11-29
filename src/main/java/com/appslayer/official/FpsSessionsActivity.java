@@ -109,6 +109,37 @@ public class FpsSessionsActivity extends Activity {
     }
 
     @Override
+    public boolean onCreateOptionsMenu(android.view.Menu menu) {
+        menu.add(0, 1, 0, getString(R.string.fps_share_all));
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(android.view.MenuItem item) {
+        if (item.getItemId() == 1) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(getString(R.string.fps_sessions_title)).append("\n");
+            for (FpsSession session : sessions) {
+                PureCalc.FpsSummary sum = PureCalc.summarizeFps(session.fpsArray());
+                String date = new SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+                        .format(new Date(session.startTimeMs));
+                sb.append(date).append(" · ")
+                        .append(appLabel(this, session.packageName)).append(" · ")
+                        .append(formatDuration(session.durationMs())).append(" · ")
+                        .append(Double.isNaN(sum.avg) ? "—"
+                                : getString(R.string.fps_avg_short, sum.avg))
+                        .append("\n");
+            }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, sb.toString());
+            startActivity(Intent.createChooser(share, getString(R.string.share_title)));
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         reload();

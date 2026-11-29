@@ -44,6 +44,16 @@ public class SystemStats {
         cachedSignalTime = System.currentTimeMillis();
     }
 
+    // Signal level (0..4) from the same listener, cached alongside
+    // the dBm value. The percent shown to the user comes from this
+    // level — the platform's own scale — not from a linear dBm
+    // formula.
+    public static volatile int cachedSignalLevel = -1;
+
+    public static void updateCachedSignalLevel(int level) {
+        cachedSignalLevel = level;
+    }
+
     // ------------------------------------------------------------------
     // One root shell for the whole process lifetime. The old code ran
     // "su -c ..." for every FPS and battery reading, which meant a new
@@ -210,95 +220,310 @@ public class SystemStats {
         }
     }
 
-    public static String getCpuFrequency() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            int cores = Runtime.getRuntime().availableProcessors();
-            if (cachedMinFreq == null || cachedMinFreq.length != cores) {
-                cachedMinFreq = new int[cores];
-                cachedMaxFreq = new int[cores];
-                for (int i = 0; i < cores; i++) {
-                    String max = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
-                    String min = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_min_freq");
-                    cachedMaxFreq[i] = max != null ? Integer.parseInt(max.trim()) : -1;
-                    cachedMinFreq[i] = min != null ? Integer.parseInt(min.trim()) : -1;
+    // Per-core load state for the classic CPU window. It is its own
+    // tracker instance, separate from the aggregate tracker behind
+    // getCpuUsagePercent(), so the two windows never steal each
+    // other's delta interval.
+    private static final CpuLoadTracker classicCpuTracker = new CpuLoadTracker();
+
+    // One /proc/stat reader with its own previous snapshot. Each
+    // caller that needs load owns an instance; instances never share
+    // delta state.
+    public static class CpuLoadTracker {
+        private long[][] prevPerCore;
+        private long[] prevAggregate;
+
+        // Per-core load % from a fresh /proc/stat read, or null when
+        // no second snapshot exists yet. A core that cannot be
+        // compared comes back -1 in its slot; the rest still answer.
+        public synchronized int[] perCoreLoad() {
+            java.util.List<long[]> lines = readProcStatLines();
+            if (lines == null || lines.size() < 2) {
+                return null;
+            }
+            long[][] cur = new long[lines.size() - 1][];
+            for (int i = 1; i < lines.size(); i++) {
+                cur[i - 1] = lines.get(i);
+            }
+            int[] out = null;
+            if (prevPerCore != null && prevPerCore.length == cur.length) {
+                out = new int[cur.length];
+                for (int i = 0; i < cur.length; i++) {
+                    out[i] = PureCalc.cpuLoadPercent(prevPerCore[i], cur[i]);
                 }
             }
-            for (int i = 0; i < cores; i++) {
-                String cur = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq");
-                if (cur != null && cachedMaxFreq[i] > 0 && cachedMinFreq[i] >= 0) {
-                    int curFreq = Integer.parseInt(cur.trim());
-                    int maxFreq = cachedMaxFreq[i];
-                    int minFreq = cachedMinFreq[i];
-                    sb.append(curFreq / 1000).append(" MHz · ")
-                            .append(Math.max(0, Math.min(100, (int) (((curFreq - minFreq) * 100.0d) / (maxFreq - minFreq)))))
-                            .append("%\n");
+            prevPerCore = cur;
+            prevAggregate = lines.get(0);
+            return out;
+        }
+
+        public synchronized int aggregateLoad() {
+            java.util.List<long[]> lines = readProcStatLines();
+            if (lines == null || lines.isEmpty()) {
+                return -1;
+            }
+            long[] cur = lines.get(0);
+            int out = prevAggregate == null ? -1
+                    : PureCalc.cpuLoadPercent(prevAggregate, cur);
+            prevAggregate = cur;
+            if (lines.size() > 1) {
+                long[][] cores = new long[lines.size() - 1][];
+                for (int i = 1; i < lines.size(); i++) {
+                    cores[i - 1] = lines.get(i);
                 }
+                prevPerCore = cores;
             }
-            String gpuInfo = getUniversalGpuInfo();
-            if (!gpuInfo.isEmpty()) {
-                sb.append(gpuInfo);
-            }
-            return sb.toString().trim();
-        } catch (Exception e) {
-            return "n/a";
+            return out;
         }
     }
 
-    // Current/max/min GPU frequency in Hz, or -1 where a value could
-    // not be read. Shared by the classic GPU text and the mini bar.
-    private static int[] readGpuFreqs() {
-        int cur = -1;
-        int max = -1;
-        int min = 100000000;
-        String[] curPaths = {"/sys/class/kgsl/kgsl-3d0/gpuclk", "/sys/class/devfreq/11800000.mali/cur_freq", "/sys/class/devfreq/gpu/cur_freq"};
-        String[] maxPaths = {"/sys/class/kgsl/kgsl-3d0/max_gpuclk", "/sys/class/devfreq/11800000.mali/max_freq", "/sys/class/devfreq/gpu/max_freq", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz"};
-        String available = readFile("/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies");
-        for (String path : curPaths) {
-            String value = readFile(path);
-            if (value != null) {
-                try {
-                    cur = Integer.parseInt(value.trim());
+    private static java.util.List<long[]> readProcStatLines() {
+        try {
+            java.util.List<long[]> lines = new java.util.ArrayList<>();
+            BufferedReader reader = new BufferedReader(new FileReader("/proc/stat"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.startsWith("cpu")) {
                     break;
-                } catch (Exception ignored) {
+                }
+                long[] parsed = PureCalc.parseCpuStatLine(line);
+                if (parsed != null) {
+                    lines.add(parsed);
                 }
             }
+            reader.close();
+            return lines.isEmpty() ? null : lines;
+        } catch (Exception e) {
+            return null;
         }
-        for (String path : maxPaths) {
-            String value = readFile(path);
-            if (value != null) {
+    }
+
+    public static String getCpuFrequency() {
+        StringBuilder sb = new StringBuilder();
+        int cores = Runtime.getRuntime().availableProcessors();
+        if (cachedMinFreq == null || cachedMinFreq.length != cores) {
+            cachedMinFreq = new int[cores];
+            cachedMaxFreq = new int[cores];
+            for (int i = 0; i < cores; i++) {
+                String max = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+                String min = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_min_freq");
                 try {
-                    if (path.endsWith("max_clock_mhz")) {
-                        max = Integer.parseInt(value.trim()) * 1000000;
-                    } else {
-                        max = Integer.parseInt(value.trim());
-                    }
-                } catch (Exception ignored) {
+                    cachedMaxFreq[i] = max != null ? Integer.parseInt(max.trim()) : -1;
+                } catch (Exception e) {
+                    cachedMaxFreq[i] = -1;
+                }
+                try {
+                    cachedMinFreq[i] = min != null ? Integer.parseInt(min.trim()) : -1;
+                } catch (Exception e) {
+                    cachedMinFreq[i] = -1;
                 }
             }
         }
-        if (available != null && available.contains(" ")) {
+        int[] loads = classicCpuTracker.perCoreLoad();
+        for (int i = 0; i < cores; i++) {
+            String cur = readFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq");
+            if (cur == null) {
+                continue; // offline core: skip it, keep the others
+            }
             try {
-                min = Integer.parseInt(available.trim().split("\\s+")[0]);
+                int curFreq = Integer.parseInt(cur.trim());
+                sb.append(curFreq / 1000).append(" MHz");
+                if (loads != null && i < loads.length && loads[i] >= 0) {
+                    sb.append(" · ").append(loads[i]).append("%");
+                }
+                sb.append("\n");
             } catch (Exception ignored) {
             }
-        } else {
-            min = cur;
         }
-        return new int[]{cur, max, min};
+        String gpuInfo = getUniversalGpuInfo();
+        if (!gpuInfo.isEmpty()) {
+            sb.append(gpuInfo);
+        }
+        String out = sb.toString().trim();
+        return out.isEmpty() ? "n/a" : out;
+    }
+
+    // GPU discovery, done once and cached: scan the devfreq class
+    // for a GPU node (its name mentions gpu/mali/kgsl/ged), remember
+    // the kgsl node when present, and remember which load node
+    // answered. Missing paths are never retried per poll.
+    private static boolean gpuDiscovered = false;
+    private static String gpuDevfreqDir = null;
+    private static String gpuLoadPath = null;
+    private static String gpuName = null;
+
+    private static synchronized void discoverGpu() {
+        if (gpuDiscovered) {
+            return;
+        }
+        gpuDiscovered = true;
+        try {
+            File dir = new File("/sys/class/devfreq/");
+            File[] subs = dir.listFiles();
+            if (subs != null) {
+                java.util.Arrays.sort(subs, (a, b) -> a.getName().compareTo(b.getName()));
+                for (File sub : subs) {
+                    String name = sub.getName().toLowerCase(Locale.US);
+                    String devName = readFile(sub.getAbsolutePath() + "/name");
+                    String hay = name + " " + (devName != null ? devName.toLowerCase(Locale.US) : "");
+                    if (hay.contains("gpu") || hay.contains("mali") || hay.contains("kgsl")
+                            || hay.contains("ged") || hay.contains("gpufreq")) {
+                        gpuDevfreqDir = sub.getAbsolutePath();
+                        gpuName = devName != null ? devName.trim() : sub.getName();
+                        break;
+                    }
+                }
+                if (gpuDevfreqDir == null && subs.length > 0) {
+                    // A lone devfreq node on a phone is the GPU's.
+                    for (File sub : subs) {
+                        if (readFile(sub.getAbsolutePath() + "/cur_freq") != null) {
+                            gpuDevfreqDir = sub.getAbsolutePath();
+                            gpuName = sub.getName();
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String[] loadCandidates = {
+                "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+                "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load",
+                "/sys/kernel/ged/hal/gpu_utilization",
+                "/sys/module/ged/parameters/gpu_loading",
+        };
+        for (String path : loadCandidates) {
+            if (readFile(path) != null) {
+                gpuLoadPath = path;
+                break;
+            }
+        }
+        if (gpuLoadPath == null && gpuDevfreqDir != null) {
+            for (String leaf : new String[]{"load", "utilization", "gpu_load"}) {
+                String path = gpuDevfreqDir + "/" + leaf;
+                if (readFile(path) != null) {
+                    gpuLoadPath = path;
+                    break;
+                }
+            }
+        }
+    }
+
+    public static String getGpuName() {
+        discoverGpu();
+        if (new File("/sys/class/kgsl/kgsl-3d0").exists()) {
+            return "Adreno (kgsl)";
+        }
+        return gpuName;
+    }
+
+    // Current/max/min GPU frequency in Hz as longs (modern GPUs pass
+    // 2.147 GHz, which overflows an int in Hz), or -1 where a value
+    // could not be read. The first readable path wins for each value.
+    public static long[] readGpuFreqs() {
+        discoverGpu();
+        long cur = -1;
+        long max = -1;
+        long min = -1;
+        java.util.List<String> curPaths = new java.util.ArrayList<>();
+        curPaths.add("/sys/class/kgsl/kgsl-3d0/gpuclk");
+        curPaths.add("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
+        curPaths.add("/sys/kernel/gpu/gpu_clock");
+        if (gpuDevfreqDir != null) {
+            curPaths.add(gpuDevfreqDir + "/cur_freq");
+        }
+        curPaths.add("/sys/class/devfreq/gpu/cur_freq");
+        for (String path : curPaths) {
+            Long v = PureCalc.parseRawLong(readFile(path));
+            if (v != null && v > 0) {
+                cur = v;
+                break;
+            }
+        }
+        java.util.List<String> maxPaths = new java.util.ArrayList<>();
+        maxPaths.add("/sys/class/kgsl/kgsl-3d0/max_gpuclk");
+        if (gpuDevfreqDir != null) {
+            maxPaths.add(gpuDevfreqDir + "/max_freq");
+        }
+        maxPaths.add("/sys/class/devfreq/gpu/max_freq");
+        for (String path : maxPaths) {
+            Long v = PureCalc.parseRawLong(readFile(path));
+            if (v != null && v > 0) {
+                max = v;
+                break;
+            }
+        }
+        if (max < 0) {
+            Long mhz = PureCalc.parseRawLong(readFile("/sys/class/kgsl/kgsl-3d0/max_clock_mhz"));
+            if (mhz != null && mhz > 0 && mhz < 100000) {
+                max = mhz * 1000000L;
+            }
+        }
+        java.util.List<String> minPaths = new java.util.ArrayList<>();
+        if (gpuDevfreqDir != null) {
+            minPaths.add(gpuDevfreqDir + "/min_freq");
+        }
+        minPaths.add("/sys/class/devfreq/gpu/min_freq");
+        for (String path : minPaths) {
+            Long v = PureCalc.parseRawLong(readFile(path));
+            if (v != null && v > 0) {
+                min = v;
+                break;
+            }
+        }
+        if (min < 0) {
+            String available = readFile("/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies");
+            if (available != null && available.contains(" ")) {
+                Long v = PureCalc.parseRawLong(available.trim().split("\\s+")[0]);
+                if (v != null && v > 0) {
+                    min = v;
+                }
+            }
+        }
+        return new long[]{cur, max, min};
+    }
+
+    // Real GPU load in percent from a busy/utilization node, or null
+    // when this GPU exposes none. kgsl's gpubusy file carries two
+    // counters (busy and total); their ratio is the load.
+    public static Integer readGpuLoadPercent() {
+        discoverGpu();
+        String busy = readFile("/sys/class/kgsl/kgsl-3d0/gpubusy");
+        if (busy != null) {
+            String[] parts = busy.trim().split("\\s+");
+            if (parts.length >= 2) {
+                Long b = PureCalc.parseRawLong(parts[0]);
+                Long t = PureCalc.parseRawLong(parts[1]);
+                if (b != null && t != null && t > 0) {
+                    return (int) Math.max(0, Math.min(100, b * 100 / t));
+                }
+            }
+        }
+        if (gpuLoadPath != null) {
+            Long v = PureCalc.parseRawLong(readFile(gpuLoadPath));
+            if (v != null && v >= 0 && v <= 100) {
+                return v.intValue();
+            }
+            if (v != null && v > 100 && v <= 1000) {
+                return (int) (v / 10); // a few drivers report per-mille / 0.1% units
+            }
+        }
+        return null;
     }
 
     public static String getUniversalGpuInfo() {
-        int[] freqs = readGpuFreqs();
-        int cur = freqs[0];
-        int max = freqs[1];
-        int min = freqs[2];
-        if (cur > 0 && max > 0) {
-            return (cur / 1000000) + " MHz · " + Math.max(0, Math.min(100, (int) (((cur - min) * 100.0d) / (max - min)))) + "% (GPU)";
-        } else if (cur > 0) {
-            return (cur / 1000000) + " MHz (GPU)";
+        long[] freqs = readGpuFreqs();
+        long cur = freqs[0];
+        if (cur <= 0) {
+            return "";
         }
-        return "";
+        Integer load = readGpuLoadPercent();
+        if (load != null) {
+            return (cur / 1000000) + " MHz · " + load + "% (GPU)";
+        }
+        // No load node: show the frequency alone. A frequency
+        // position is not a load and is not labelled as one.
+        return (cur / 1000000) + " MHz (GPU)";
     }
 
     public static String getCpuGpuTemp() {
@@ -321,9 +546,12 @@ public class SystemStats {
         if (batteryIntent == null) {
             return "n/a";
         }
-        int level = batteryIntent.getIntExtra("level", -1);
+        int rawLevel = batteryIntent.getIntExtra("level", -1);
+        int scale = batteryIntent.getIntExtra("scale", 100);
+        int level = rawLevel >= 0 && scale > 0 ? rawLevel * 100 / scale : -1;
         int temp = batteryIntent.getIntExtra("temperature", -1);
-        return (level == -1 || temp == -1) ? "n/a" : level + "% · " + (temp / 10) + "°C";
+        return (level == -1 || temp == -1) ? "n/a" : level + "% · "
+                + String.format(Locale.US, "%.1f", temp / 10.0d) + "°C";
     }
 
     public static String getRamUsage() {
@@ -364,16 +592,50 @@ public class SystemStats {
         if (dbm < -150 || dbm > -30) {
             return context != null ? context.getString(R.string.signal_na) : "Sinyal: n/a";
         }
-        int percent = Math.max(0, Math.min(100, (int) (((dbm + 150) * 100.0d) / 60)));
+        int level = getSignalLevel();
+        int percent = PureCalc.signalLevelPercent(level);
+        if (percent >= 0) {
+            return context != null
+                    ? context.getString(R.string.signal_format, dbm, percent)
+                    : "Sinyal: " + dbm + " dBm (" + percent + "%)";
+        }
+        // No level available: show the raw dBm on its own rather
+        // than a percent invented from a linear scale.
         return context != null
-                ? context.getString(R.string.signal_format, dbm, percent)
-                : "Sinyal: " + dbm + " dBm (" + percent + "%)";
+                ? context.getString(R.string.signal_dbm_only, dbm)
+                : "Sinyal: " + dbm + " dBm";
     }
 
-    // Battery current in mA. BatteryManager first, then the sysfs file
-    // directly, and the shared root shell only as a last resort — the
-    // old code started a root shell for this on every reading.
-    public static Integer readBatteryCurrentMa() {
+    // Power-supply current paths, in the order they are tried after
+    // BatteryManager. The working path is remembered; paths that did
+    // not answer are not retried for a minute (negative caching), so
+    // a device with an unusual fuel gauge does not pay a full scan
+    // on every poll.
+    private static final String[] CURRENT_PATHS = {
+            "/sys/class/power_supply/battery/current_now",
+            "/sys/class/power_supply/bms/current_now",
+            "/sys/class/power_supply/Battery/current_now",
+            "/sys/class/power_supply/battery/batt_current_now",
+            "/sys/class/power_supply/battery/batt_current",
+            "/sys/class/power_supply/battery/batt_current_ua_now",
+            "/sys/class/power_supply/main/current_now",
+            "/sys/class/power_supply/battery/charger_current",
+            "/sys/class/power_supply/bms/batt_current",
+            "/sys/class/power_supply/battery/BatteryAverageCurrent",
+            "/sys/devices/platform/mt6320-battery/power_supply/battery/current_now",
+            "/sys/class/power_supply/battery/current_avg",
+            "/sys/class/power_supply/bms/current_avg",
+            "/sys/class/power_supply/usb/current_now",
+            "/sys/class/power_supply/battery/batt_current_adc",
+    };
+    private static volatile String workingCurrentPath = null;
+    private static volatile long currentPathsRetryAfter = 0;
+
+    // Signed battery current in mA: positive while charging,
+    // negative while discharging, exactly as the source reports it
+    // (unit detection lives in PureCalc.currentMaFromRaw). Null when
+    // no source answers.
+    public static Integer readBatteryCurrentSignedMa() {
         Context context = AppContext.get();
         if (context != null) {
             try {
@@ -381,29 +643,47 @@ public class SystemStats {
                 if (batteryManager != null) {
                     int microAmps = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if (microAmps != Integer.MIN_VALUE) {
-                        return Math.abs(microAmps / 1000);
+                        return PureCalc.currentMaFromRaw(microAmps, true);
                     }
                 }
             } catch (Exception ignored) {
             }
         }
-        for (String path : new String[]{"/sys/class/power_supply/battery/current_now", "/sys/class/power_supply/bms/current_now"}) {
-            String value = readFile(path);
-            if (value != null && value.trim().length() > 0) {
-                try {
-                    return Math.abs(Integer.parseInt(value.trim()) / 1000);
-                } catch (Exception ignored) {
+        if (workingCurrentPath != null) {
+            Long raw = PureCalc.parseRawLong(readFile(workingCurrentPath));
+            if (raw != null) {
+                return PureCalc.currentMaFromRaw(raw, false);
+            }
+            workingCurrentPath = null;
+            currentPathsRetryAfter = System.currentTimeMillis() + 60000;
+        }
+        if (System.currentTimeMillis() >= currentPathsRetryAfter) {
+            for (String path : CURRENT_PATHS) {
+                Long raw = PureCalc.parseRawLong(readFile(path));
+                if (raw != null) {
+                    workingCurrentPath = path;
+                    return PureCalc.currentMaFromRaw(raw, false);
                 }
             }
+            currentPathsRetryAfter = System.currentTimeMillis() + 60000;
         }
         String out = PersistentShell.exec("cat /sys/class/power_supply/battery/current_now");
         if (out != null && out.trim().length() > 0) {
-            try {
-                return Math.abs(Integer.parseInt(out.trim().split("\\s+")[0]) / 1000);
-            } catch (Exception ignored) {
+            Long raw = PureCalc.parseRawLong(out.trim().split("\\s+")[0]);
+            if (raw != null) {
+                return PureCalc.currentMaFromRaw(raw, false);
             }
         }
         return null;
+    }
+
+    // Battery current magnitude in mA. Long-standing callers build
+    // the sign from the plug state themselves, so this keeps
+    // returning the magnitude — now sourced from the signed reader
+    // above, with its unit detection and wider fallback paths.
+    public static Integer readBatteryCurrentMa() {
+        Integer signed = readBatteryCurrentSignedMa();
+        return signed == null ? null : Math.abs(signed);
     }
 
     // Runs a command on the shared root shell and returns its
@@ -609,6 +889,7 @@ public class SystemStats {
     // or "dumpsys battery"), or null when none has yet. Read by the
     // diagnosis snapshot; changes are written to the log.
     private static volatile String lastChargeCounterSource = null;
+    private static volatile long chargeCounterDumpRetryAfter = 0;
 
     public static String getLastChargeCounterSource() {
         return lastChargeCounterSource;
@@ -640,7 +921,13 @@ public class SystemStats {
             } catch (Exception ignored) {
             }
         }
+        if (System.currentTimeMillis() < chargeCounterDumpRetryAfter) {
+            return null;
+        }
         String dump = PersistentShell.exec("dumpsys battery");
+        if (dump == null) {
+            chargeCounterDumpRetryAfter = System.currentTimeMillis() + 30000;
+        }
         if (dump != null) {
             for (String line : dump.split("\n")) {
                 String trimmed = line.trim();
@@ -656,6 +943,7 @@ public class SystemStats {
                 }
             }
         }
+        chargeCounterDumpRetryAfter = System.currentTimeMillis() + 30000;
         noteChargeCounterSource("none");
         return null;
     }
@@ -760,6 +1048,28 @@ public class SystemStats {
         return -200;
     }
 
+    // Signal level 0..4 from TelephonyManager when it can answer,
+    // else the listener cache. -1 when neither has one.
+    public static int getSignalLevel() {
+        if (cachedSignalLevel >= 0
+                && System.currentTimeMillis() - cachedSignalTime < 60000) {
+            return cachedSignalLevel;
+        }
+        try {
+            Context context = AppContext.get();
+            TelephonyManager tm = context != null
+                    ? (TelephonyManager) context.getSystemService("phone") : null;
+            if (tm != null && Build.VERSION.SDK_INT >= 30) {
+                SignalStrength ss = tm.getSignalStrength();
+                if (ss != null) {
+                    return ss.getLevel();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return cachedSignalLevel;
+    }
+
     private static String readFile(String path) {
         try {
             BufferedReader reader = new BufferedReader(new FileReader(path));
@@ -772,40 +1082,25 @@ public class SystemStats {
     }
 
     private static String readThermalByLabel(String label) {
-        File thermalDir = new File("/sys/class/thermal/");
-        File[] files;
-        if (thermalDir.exists() && (files = thermalDir.listFiles()) != null) {
-            for (File zone : files) {
-                if (zone.getName().startsWith("thermal_zone")) {
-                    File typeFile = new File(zone, "type");
-                    File tempFile = new File(zone, "temp");
-                    if (typeFile.exists() && tempFile.exists()) {
-                        try {
-                            String type = readFile(typeFile.getAbsolutePath());
-                            String temp = readFile(tempFile.getAbsolutePath());
-                            if (type != null && type.toLowerCase().contains(label) && temp != null) {
-                                int value = Integer.parseInt(temp.trim());
-                                if (value > 1000) {
-                                    value /= 1000;
-                                }
-                                if (value > 0 && value < 150) {
-                                    return value + "°C";
-                                }
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
+        java.util.List<PureCalc.ThermalReading> readings = new java.util.ArrayList<>();
+        for (ThermalSensor sensor : readPlainThermalSensorsFull()) {
+            readings.add(sensor.reading);
+        }
+        int pick = PureCalc.pickThermalIndex(readings, label);
+        if (pick >= 0) {
+            PureCalc.ThermalReading r = readings.get(pick);
+            if (r.tempC > -30 && r.tempC < 150) {
+                return r.tempC + "°C";
             }
         }
-        // Plain reads came back empty — on the user's ROM SELinux
-        // blocks the app from the thermal nodes entirely, while his
-        // 5.2.0 temperatures always arrived through root. Fall back
-        // to the batched shell dump.
-        for (PureCalc.ThermalReading reading : getShellThermalReadings()) {
-            if (reading.name.toLowerCase().contains(label)
-                    && reading.tempC > 0 && reading.tempC < 150) {
-                return reading.tempC + "°C";
+        // Plain reads came back empty — SELinux blocks the app from
+        // the thermal nodes on some ROMs, while root can read them.
+        java.util.List<PureCalc.ThermalReading> shell = getShellThermalReadings();
+        int shellPick = PureCalc.pickThermalIndex(shell, label);
+        if (shellPick >= 0) {
+            PureCalc.ThermalReading r = shell.get(shellPick);
+            if (r.tempC > -30 && r.tempC < 150) {
+                return r.tempC + "°C";
             }
         }
         return "";
@@ -850,22 +1145,26 @@ public class SystemStats {
     // root shell dump when SELinux blocks the plain reads). Null
     // when no matching zone answers.
     public static Integer thermalTempByLabel(String label) {
-        for (ThermalSensor sensor : getThermalSensors()) {
-            if (sensor.name.toLowerCase().contains(label)) {
-                return sensor.tempC;
-            }
-        }
-        return null;
+        Double value = thermalValueByLabel(label);
+        return value == null ? null : (int) Math.round(value);
     }
 
     // One readable thermal sensor: its zone type and temperature.
     public static class ThermalSensor {
         public final String name;
         public final int tempC;
+        public final double tempCDecimal;
+        public final int zoneIndex;
 
         ThermalSensor(String name, int tempC) {
+            this(name, tempC, tempC, -1);
+        }
+
+        ThermalSensor(String name, int tempC, double tempCDecimal, int zoneIndex) {
             this.name = name;
             this.tempC = tempC;
+            this.tempCDecimal = tempCDecimal;
+            this.zoneIndex = zoneIndex;
         }
     }
 
@@ -881,6 +1180,28 @@ public class SystemStats {
     // The plain-file thermal enumeration on its own, without the
     // shell fallback, so the function test can report each path's
     // sensor count separately.
+    // A plain-file sensor plus its full-precision reading, for the
+    // deterministic picker.
+    public static class PlainSensor {
+        public final ThermalSensor sensor;
+        public final PureCalc.ThermalReading reading;
+
+        PlainSensor(ThermalSensor sensor, PureCalc.ThermalReading reading) {
+            this.sensor = sensor;
+            this.reading = reading;
+        }
+    }
+
+    public static java.util.List<PlainSensor> readPlainThermalSensorsFull() {
+        java.util.List<PlainSensor> out = new java.util.ArrayList<>();
+        for (ThermalSensor sensor : readPlainThermalSensors()) {
+            out.add(new PlainSensor(sensor,
+                    new PureCalc.ThermalReading(sensor.zoneIndex, sensor.name,
+                            sensor.tempC, sensor.tempCDecimal)));
+        }
+        return out;
+    }
+
     public static java.util.List<ThermalSensor> readPlainThermalSensors() {
         java.util.List<ThermalSensor> sensors = new java.util.ArrayList<>();
         File thermalDir = new File("/sys/class/thermal/");
@@ -904,7 +1225,9 @@ public class SystemStats {
                     }
                     String name = type.trim();
                     if (!name.isEmpty()) {
-                        sensors.add(new ThermalSensor(name, celsius));
+                        sensors.add(new ThermalSensor(name, celsius,
+                                PureCalc.thermalToCelsiusDecimal(raw),
+                                thermalZoneIndex(zone.getName())));
                     }
                 } catch (Exception ignored) {
                 }
@@ -1049,20 +1372,19 @@ public class SystemStats {
             if (count < 2) {
                 return getFallbackFps();
             }
-            long totalDelta = 0;
-            int deltaCount = 0;
+            long[] deltas = new long[count - 1];
             for (int i = 1; i < count; i++) {
-                long delta = timestamps[i] - timestamps[i - 1];
-                if (delta > 0) {
-                    totalDelta += delta;
-                    deltaCount++;
-                }
+                deltas[i - 1] = timestamps[i] - timestamps[i - 1];
             }
-            if (deltaCount == 0) {
+            // Idle gaps and stale-buffer boundaries are filtered in
+            // PureCalc before averaging, so one long pause in the
+            // buffer cannot drag the reading down.
+            double fps = PureCalc.fpsFromFrameDeltasNs(deltas);
+            if (Double.isNaN(fps)) {
                 return getFallbackFps();
             }
             lastFpsSource = "SurfaceFlinger";
-            return String.format(Locale.US, "FPS: %.1f", 1000.0d / ((totalDelta / deltaCount) / 1000000.0d));
+            return String.format(Locale.US, "FPS: %.1f", fps);
         } catch (Exception e) {
             Log.e("FPS_ERROR", "Gagal ambil FPS", e);
             return getFallbackFps();
@@ -1154,34 +1476,19 @@ public class SystemStats {
     }
 
     private static Double thermalValueByLabel(String label) {
-        File thermalDir = new File("/sys/class/thermal/");
-        File[] files = thermalDir.exists() ? thermalDir.listFiles() : null;
-        if (files != null) {
-            for (File zone : files) {
-                if (!zone.getName().startsWith("thermal_zone")) {
-                    continue;
-                }
-                String type = readFile(new File(zone, "type").getAbsolutePath());
-                String temp = readFile(new File(zone, "temp").getAbsolutePath());
-                if (type == null || temp == null || !type.toLowerCase().contains(label)) {
-                    continue;
-                }
-                try {
-                    int raw = Integer.parseInt(temp.trim());
-                    double celsius = PureCalc.thermalToCelsiusDecimal(raw);
-                    if (celsius > -30 && celsius < 150) {
-                        return celsius;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
+        java.util.List<PureCalc.ThermalReading> readings = new java.util.ArrayList<>();
+        for (ThermalSensor sensor : readPlainThermalSensors()) {
+            readings.add(new PureCalc.ThermalReading(sensor.zoneIndex, sensor.name,
+                    sensor.tempC, sensor.tempCDecimal));
         }
-        // Same SELinux exposure as the sensor list: when the plain
-        // scan finds no matching zone, try the root-shell dump.
-        for (PureCalc.ThermalReading reading : getShellThermalReadings()) {
-            if (reading.name.toLowerCase().contains(label)) {
-                return reading.tempCDecimal;
-            }
+        int pick = PureCalc.pickThermalIndex(readings, label);
+        if (pick >= 0) {
+            return readings.get(pick).tempCDecimal;
+        }
+        java.util.List<PureCalc.ThermalReading> shell = getShellThermalReadings();
+        int shellPick = PureCalc.pickThermalIndex(shell, label);
+        if (shellPick >= 0) {
+            return shell.get(shellPick).tempCDecimal;
         }
         return null;
     }
@@ -1320,52 +1627,22 @@ public class SystemStats {
     // voltage reader the Battery Info power row needs.
     // ------------------------------------------------------------------
 
-    private static long prevCpuTotal = -1;
-    private static long prevCpuIdle = -1;
+    private static final CpuLoadTracker aggregateCpuTracker = new CpuLoadTracker();
 
-    // Real CPU usage in percent, from the delta between two /proc/stat
-    // reads. -1 until a second sample exists.
-    public static synchronized int getCpuUsagePercent() {
-        String line = readFile("/proc/stat");
-        if (line == null || !line.startsWith("cpu ")) {
-            return -1;
-        }
-        try {
-            String[] parts = line.trim().split("\\s+");
-            long idle = Long.parseLong(parts[4]) + Long.parseLong(parts[5]);
-            long total = 0;
-            for (int i = 1; i < parts.length; i++) {
-                total += Long.parseLong(parts[i]);
-            }
-            if (prevCpuTotal < 0) {
-                prevCpuTotal = total;
-                prevCpuIdle = idle;
-                return -1;
-            }
-            long totalDelta = total - prevCpuTotal;
-            long idleDelta = idle - prevCpuIdle;
-            prevCpuTotal = total;
-            prevCpuIdle = idle;
-            if (totalDelta <= 0) {
-                return -1;
-            }
-            return Math.max(0, Math.min(100, (int) ((100L * (totalDelta - idleDelta)) / totalDelta)));
-        } catch (Exception e) {
-            return -1;
-        }
+    // Real CPU usage in percent, from the delta between two
+    // /proc/stat reads on this tracker's own snapshot — other
+    // callers (the classic window) hold their own tracker and can
+    // no longer steal this interval. -1 until a second sample.
+    public static int getCpuUsagePercent() {
+        return aggregateCpuTracker.aggregateLoad();
     }
 
-    // GPU usage in percent on the same min..max scale the classic GPU
-    // text uses. -1 when the frequency cannot be read.
+    // Real GPU load in percent from a busy/utilization node. -1
+    // when the GPU exposes no load node — a frequency position is
+    // not a load and is never reported as one.
     public static int getGpuUsagePercent() {
-        int[] freqs = readGpuFreqs();
-        int cur = freqs[0];
-        int max = freqs[1];
-        int min = freqs[2];
-        if (cur > 0 && max > min) {
-            return Math.max(0, Math.min(100, (int) (((cur - min) * 100.0d) / (max - min))));
-        }
-        return -1;
+        Integer load = readGpuLoadPercent();
+        return load == null ? -1 : load;
     }
 
     // Used RAM in percent, computed exactly like getRamUsage()

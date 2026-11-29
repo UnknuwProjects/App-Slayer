@@ -2,6 +2,7 @@ package com.appslayer.official;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
@@ -28,6 +29,7 @@ public class FpsReportActivity extends Activity {
     private static final int CPU_TEMP_COLOR = Color.rgb(255, 193, 7);
     private static final int GPU_TEMP_COLOR = Color.rgb(239, 83, 80);
     private static final int FRAME_COLOR = Color.rgb(100, 181, 246);
+    private FpsSession shownSession;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -62,7 +64,35 @@ public class FpsReportActivity extends Activity {
         }).start();
     }
 
+    @Override
+    public boolean onCreateOptionsMenu(android.view.Menu menu) {
+        menu.add(0, 1, 0, getString(R.string.share_sessions));
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(android.view.MenuItem item) {
+        if (item.getItemId() == 1 && shownSession != null) {
+            PureCalc.FpsSummary sum = PureCalc.summarizeFps(shownSession.fpsArray());
+            String text = FpsSessionsActivity.appLabel(this, shownSession.packageName)
+                    + "\n" + new SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+                            .format(new Date(shownSession.startTimeMs))
+                    + "\n" + FpsSessionsActivity.formatDuration(shownSession.durationMs())
+                    + "\nAvg: " + (Double.isNaN(sum.avg) ? "—" : String.format(Locale.US, "%.1f FPS", sum.avg))
+                    + " · Min: " + (Double.isNaN(sum.min) ? "—" : String.format(Locale.US, "%.1f", sum.min))
+                    + " · Max: " + (Double.isNaN(sum.max) ? "—" : String.format(Locale.US, "%.1f", sum.max))
+                    + " · 1% low: " + (Double.isNaN(sum.low1) ? "—" : String.format(Locale.US, "%.1f", sum.low1));
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(share, getString(R.string.share_title)));
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
     private void show(FpsSession session) {
+        shownSession = session;
         PureCalc.FpsSummary summary = PureCalc.summarizeFps(session.fpsArray());
         double avgCpuTemp = PureCalc.average(session.cpuTempArray());
         double avgGpuTemp = PureCalc.average(session.gpuTempArray());

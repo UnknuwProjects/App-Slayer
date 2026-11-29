@@ -34,6 +34,10 @@ public final class PrefsKeys {
     // single combined bar ("mini").
     public static final String MONITOR_STYLE = "monitor_style";
     public static final String MONITOR_STYLE_CLASSIC = "classic";
+    // Charge alarm (Battery Info): target percent, 0 = off, and
+    // whether it already fired for the current charging session.
+    public static final String CHARGE_ALARM_TARGET = "charge_alarm_target";
+    public static final String CHARGE_ALARM_FIRED = "charge_alarm_fired";
     public static final String MONITOR_STYLE_MINI = "mini";
 
     private PrefsKeys() {
