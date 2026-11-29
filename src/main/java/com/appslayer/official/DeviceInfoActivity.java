@@ -281,7 +281,7 @@ public class DeviceInfoActivity extends Activity {
                 return "—";
             }
             MediaDrm drm = new MediaDrm(widevine);
-            String level = drm.getPropertyString(MediaDrm.PROPERTY_SECURITY_LEVEL);
+            String level = drm.getPropertyString("securityLevel");
             drm.release();
             return level != null ? level.toUpperCase(Locale.US) : "—";
         } catch (Exception e) {

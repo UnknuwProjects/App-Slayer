@@ -1083,7 +1083,7 @@ public class SystemStats {
 
     private static String readThermalByLabel(String label) {
         java.util.List<PureCalc.ThermalReading> readings = new java.util.ArrayList<>();
-        for (ThermalSensor sensor : readPlainThermalSensorsFull()) {
+        for (PlainSensor sensor : readPlainThermalSensorsFull()) {
             readings.add(sensor.reading);
         }
         int pick = PureCalc.pickThermalIndex(readings, label);
