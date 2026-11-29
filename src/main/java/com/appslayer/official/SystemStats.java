@@ -232,12 +232,20 @@ public class SystemStats {
     public static class CpuLoadTracker {
         private long[][] prevPerCore;
         private long[] prevAggregate;
+        private int lastAggregate = -1;
 
         // Per-core load % from a fresh /proc/stat read, or null when
         // no second snapshot exists yet. A core that cannot be
         // compared comes back -1 in its slot; the rest still answer.
         public synchronized int[] perCoreLoad() {
-            java.util.List<long[]> lines = readProcStatLines();
+            return perCoreLoadFromLines(readProcStatLines());
+        }
+
+        // Same delta logic over counter lines the caller read
+        // itself — Device Info feeds this from its fallbacks (a
+        // `cat` exec, the root shell) when the direct file read is
+        // blocked, so all sources share one delta state.
+        public synchronized int[] perCoreLoadFromLines(java.util.List<long[]> lines) {
             if (lines == null || lines.size() < 2) {
                 return null;
             }
@@ -252,9 +260,18 @@ public class SystemStats {
                     out[i] = PureCalc.cpuLoadPercent(prevPerCore[i], cur[i]);
                 }
             }
+            if (prevAggregate != null) {
+                lastAggregate = PureCalc.cpuLoadPercent(prevAggregate, lines.get(0));
+            }
             prevPerCore = cur;
             prevAggregate = lines.get(0);
             return out;
+        }
+
+        // Aggregate load % from the most recent per-core snapshot
+        // pair, or -1 when no pair exists yet.
+        public synchronized int lastAggregateLoad() {
+            return lastAggregate;
         }
 
         public synchronized int aggregateLoad() {
@@ -265,6 +282,7 @@ public class SystemStats {
             long[] cur = lines.get(0);
             int out = prevAggregate == null ? -1
                     : PureCalc.cpuLoadPercent(prevAggregate, cur);
+            lastAggregate = out;
             prevAggregate = cur;
             if (lines.size() > 1) {
                 long[][] cores = new long[lines.size() - 1][];
@@ -883,6 +901,39 @@ public class SystemStats {
         }
         String trimmed = out.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    // ------------------------------------------------------------------
+    // Device Info root batch: one shell invocation per poll reads
+    // the nodes the plain app process cannot open on locked-down
+    // ROMs — /proc/stat, the devfreq GPU nodes, the GED load nodes,
+    // zram mm_stat, pressure and /proc/version — and prints them
+    // with the labels the PureCalc parsers understand. Only runs
+    // when the shell is already verified, so this screen never
+    // triggers a root prompt of its own; without root it returns
+    // null and every reading keeps its non-root value.
+    // ------------------------------------------------------------------
+    private static final String DEVICE_ROOT_BATCH =
+            "head -n 12 /proc/stat 2>/dev/null; "
+            + "for d in /sys/class/devfreq/*; do "
+            + "echo \"DF|$d|$(cat $d/name 2>/dev/null)|$(cat $d/cur_freq 2>/dev/null)"
+            + "|$(cat $d/max_freq 2>/dev/null)|$(cat $d/min_freq 2>/dev/null)"
+            + "|$(cat $d/load 2>/dev/null)\"; done; "
+            + "echo \"GED|$(cat /sys/kernel/ged/hal/gpu_utilization 2>/dev/null)\"; "
+            + "echo \"GEDL|$(cat /sys/module/ged/parameters/gpu_loading 2>/dev/null)\"; "
+            + "echo \"GOV|$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)\"; "
+            + "echo \"MMSTAT|$(cat /sys/block/zram0/mm_stat 2>/dev/null)\"; "
+            + "echo \"ZDS|$(cat /sys/block/zram0/disksize 2>/dev/null)\"; "
+            + "echo \"KERN|$(cat /proc/version 2>/dev/null)\"; "
+            + "echo \"PSIC|$(cat /proc/pressure/cpu 2>/dev/null | tr '\\n' ' ')\"; "
+            + "echo \"PSIM|$(cat /proc/pressure/memory 2>/dev/null | tr '\\n' ' ')\"; "
+            + "echo \"PSII|$(cat /proc/pressure/io 2>/dev/null | tr '\\n' ' ')\"";
+
+    public static String readDeviceRootBatch() {
+        if (!isShellVerified()) {
+            return null;
+        }
+        return PersistentShell.exec(DEVICE_ROOT_BATCH);
     }
 
     // Which source last answered the charge counter ("BatteryManager"

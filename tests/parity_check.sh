@@ -784,8 +784,57 @@ check "battery cycles row v21" "src/main/res/layout-v21/activity_battery_info.xm
 check "battery share sessions button" "src/main/res/layout/activity_battery_info.xml" 'battShareSessions'
 check "fps sessions share menu" "$SRC/FpsSessionsActivity.java" 'fps_share_all'
 check "fps report share menu" "$SRC/FpsReportActivity.java" 'shownSession'
-check "version is 6.4.0" "build.gradle" "versionName '6.4.0'"
-check "version code is 715" "build.gradle" "versionCode 715"
+check "version is 6.4.1" "build.gradle" "versionName '6.4.1'"
+check "version code is 716" "build.gradle" "versionCode 716"
+
+# 6.4.1: Device Info console redesign + two-path readings.
+# Every 6.4.0 row key still registered on the screen.
+for key in model soc android kernel uptime fingerprint governor clusters tis \
+        gpuModel gpuFreq gpuLoad ram zram swap pressure internal external \
+        resolution refresh density throughput wifi linkSpeed ip sensorCount \
+        codecs drm; do
+    check "device info row $key" "$SRC/DeviceInfoActivity.java" "\"$key\""
+done
+check "device info cards" "$SRC/DeviceInfoActivity.java" 'R.drawable.card_background'
+check "device info hero gauge" "$SRC/DeviceInfoActivity.java" 'new GaugeRingView'
+check "device info sparkline" "$SRC/DeviceInfoActivity.java" 'new SparklineView'
+check_count "device info meter bars" "$SRC/DeviceInfoActivity.java" 'MeterBarView' 6
+check "device info gl gpu model" "$SRC/DeviceInfoActivity.java" 'GpuGlReader.fetch()'
+check "gpu gl reader exists" "$SRC/GpuGlReader.java" 'GL_RENDERER'
+check "device info cat fallback" "$SRC/DeviceInfoActivity.java" 'readViaCat'
+check "device info root batch wired" "$SRC/DeviceInfoActivity.java" 'SystemStats.readDeviceRootBatch()'
+check "root batch in system stats" "$SRC/SystemStats.java" 'readDeviceRootBatch'
+check "root batch devfreq lines" "$SRC/SystemStats.java" 'DF|'
+check "tracker shared delta" "$SRC/SystemStats.java" 'perCoreLoadFromLines'
+check "device info uptime load fallback" "$SRC/DeviceInfoActivity.java" 'PureCalc.aggregateLoadFromUptime'
+check "device info zram from swaps" "$SRC/DeviceInfoActivity.java" 'PureCalc.parseProcSwaps'
+check "device info kernel picking" "$SRC/DeviceInfoActivity.java" 'PureCalc.pickKernelVersion'
+check "device info governor policy path" "$SRC/DeviceInfoActivity.java" 'cpufreq/policy'
+check "device info link bandwidth fallback" "$SRC/DeviceInfoActivity.java" 'getLinkDownstreamBandwidthKbps'
+check "device info sections device" "$SRC/DeviceInfoActivity.java" 'R.string.dev_section_device'
+check "device info sections sensors" "$SRC/DeviceInfoActivity.java" 'R.string.dev_section_sensors'
+check "device info sections codec" "$SRC/DeviceInfoActivity.java" 'R.string.dev_section_codec'
+check "device info battery tile" "$SRC/DeviceInfoActivity.java" 'R.string.battery_status'
+check "gauge view exists" "$SRC/GaugeRingView.java" 'class GaugeRingView'
+check "meter bar view exists" "$SRC/MeterBarView.java" 'class MeterBarView'
+check "sparkline view exists" "$SRC/SparklineView.java" 'class SparklineView'
+# No new permissions in 6.4.1: ACCESS_WIFI_STATE must stay absent
+# and the total permission count must stay at the 6.4.0 count.
+if grep -qF 'android.permission.ACCESS_WIFI_STATE' "src/main/AndroidManifest.xml"; then
+    echo "FAIL no ACCESS_WIFI_STATE permission"
+    FAIL=$((FAIL + 1))
+else
+    echo "PASS no ACCESS_WIFI_STATE permission"
+    PASS=$((PASS + 1))
+fi
+PERM_COUNT=$(grep -c 'uses-permission' "src/main/AndroidManifest.xml")
+if [ "$PERM_COUNT" -eq 19 ]; then
+    echo "PASS permission count unchanged (19)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL permission count is $PERM_COUNT, want 19"
+    FAIL=$((FAIL + 1))
+fi
 
 # Per-key format-specifier parity across all locales: every key in
 # every locale must carry the same multiset of format specifiers

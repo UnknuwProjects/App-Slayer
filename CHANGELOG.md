@@ -2,6 +2,12 @@
 
 # Changelog
 
+## 6.4.1
+- Device Info is now a gaming console: big CPU gauge, live load graph, per-core bars and cards.
+- More readings show up on MediaTek phones: GPU model, governor, kernel, ZRAM and link speed.
+- Readings get more accurate when root is available.
+- Installs over 6.4.0, no need to uninstall.
+
 ## 6.4.0
 - New Device Info screen: live CPU per core, GPU load, memory, storage, display, network, sensors, codecs and DRM.
 - Battery numbers are more accurate now: real capacity, current, temperature and signal.

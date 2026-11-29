@@ -1161,4 +1161,274 @@ public final class PureCalc {
                     avgCurrent, avgPower, mahAdded, inProgress);
         }
     }
+
+    // ------------------------------------------------------------------
+    // Device Info helpers (6.4.1). Pure parsing and formatting for the
+    // console screen, kept here so the JVM tests exercise the exact
+    // production logic.
+    // ------------------------------------------------------------------
+
+    // A sysfs node read cleaned for display: trimmed, or null when
+    // the read failed or the node answered empty (some MTK cpufreq
+    // nodes exist but answer empty — an empty string is not a value).
+    public static String cleanNodeText(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    // A whole /proc/stat (or a dump containing one) parsed to counter
+    // lines: aggregate first, then one entry per core. Collection
+    // starts at the first cpu line and stops at the first non-cpu
+    // line after it, so a block embedded in a larger dump parses the
+    // same as the raw file. Null when no cpu line parses.
+    public static List<long[]> parseProcStat(String content) {
+        if (content == null) {
+            return null;
+        }
+        List<long[]> out = new ArrayList<>();
+        for (String line : content.split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("cpu")) {
+                if (!out.isEmpty()) {
+                    break;
+                }
+                continue;
+            }
+            long[] parsed = parseCpuStatLine(trimmed);
+            if (parsed != null) {
+                out.add(parsed);
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    // /proc/uptime: "uptime_seconds idle_seconds" (idle summed over
+    // all cores). Returns {uptime, idle} or null.
+    public static double[] parseUptime(String content) {
+        if (content == null) {
+            return null;
+        }
+        String[] parts = content.trim().split("\\s+");
+        if (parts.length < 2) {
+            return null;
+        }
+        try {
+            return new double[]{Double.parseDouble(parts[0]),
+                    Double.parseDouble(parts[1])};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // Aggregate CPU load % from two /proc/uptime snapshots — the
+    // fallback when /proc/stat itself cannot be read. Busy time is
+    // wall time across all cores minus the idle sum. -1 when the
+    // snapshots cannot be compared.
+    public static int aggregateLoadFromUptime(double prevUp, double prevIdle,
+                                              double curUp, double curIdle, int cores) {
+        if (cores <= 0) {
+            return -1;
+        }
+        double wall = (curUp - prevUp) * cores;
+        double idle = curIdle - prevIdle;
+        if (wall <= 0 || idle < 0) {
+            return -1;
+        }
+        double busy = wall - idle;
+        if (busy < 0) {
+            busy = 0;
+        }
+        if (busy > wall) {
+            busy = wall;
+        }
+        return (int) Math.round(busy * 100.0d / wall);
+    }
+
+    // /proc/swaps: the zram device's {sizeKb, usedKb}, or null when
+    // no zram swap is active. Other swap files/partitions are not
+    // zram and are ignored.
+    public static long[] parseProcSwaps(String content) {
+        if (content == null) {
+            return null;
+        }
+        for (String line : content.split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.contains("zram")) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\s+");
+            if (parts.length < 4) {
+                continue;
+            }
+            try {
+                return new long[]{Long.parseLong(parts[2]),
+                        Long.parseLong(parts[3])};
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    // Kernel version for display, from the first source that
+    // answers: /proc/version (truncated like the old screen did),
+    // then the os.version property (CPU-Z's only source), then
+    // /proc/sys/kernel/osrelease. Null when none answers.
+    public static String pickKernelVersion(String procVersion, String osVersion,
+                                           String osRelease) {
+        String fromProc = cleanNodeText(procVersion);
+        if (fromProc != null) {
+            return fromProc.length() > 90 ? fromProc.substring(0, 90) + "…" : fromProc;
+        }
+        String fromProperty = cleanNodeText(osVersion);
+        if (fromProperty != null) {
+            return fromProperty;
+        }
+        return cleanNodeText(osRelease);
+    }
+
+    // An OpenGL renderer/vendor string cleaned for display:
+    // trimmed, inner whitespace collapsed, null when empty.
+    public static String cleanGpuRenderer(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String cleaned = raw.trim().replaceAll("\\s+", " ");
+        return cleaned.isEmpty() ? null : cleaned;
+    }
+
+    // NetworkCapabilities link bandwidth as a display line, e.g.
+    // "↓ 866 Mbps · ↑ 866 Mbps". Null when neither direction has a
+    // usable estimate.
+    public static String formatLinkBandwidth(int downKbps, int upKbps) {
+        if (downKbps <= 0 && upKbps <= 0) {
+            return null;
+        }
+        return "↓ " + formatBandwidthSide(downKbps)
+                + " · ↑ " + formatBandwidthSide(upKbps);
+    }
+
+    private static String formatBandwidthSide(int kbps) {
+        if (kbps <= 0) {
+            return "—";
+        }
+        if (kbps < 1000) {
+            return kbps + " Kbps";
+        }
+        double mbps = kbps / 1000.0d;
+        return mbps == Math.floor(mbps)
+                ? String.format(Locale.US, "%.0f Mbps", mbps)
+                : String.format(Locale.US, "%.1f Mbps", mbps);
+    }
+
+    // Lit segments on the console ring gauge for a percentage:
+    // clamped, rounded to the nearest segment.
+    public static int gaugeLitSegments(int percent, int segments) {
+        if (segments <= 0) {
+            return 0;
+        }
+        int clamped = Math.max(0, Math.min(100, percent));
+        return (int) Math.round(clamped * segments / 100.0d);
+    }
+
+    // Heat band for a temperature: 0 cool, 1 warm, 2 hot, 3 very
+    // hot. The gauge and temperature labels pick their color from
+    // the band, so the thresholds live in one place.
+    public static int heatBand(double tempC) {
+        if (tempC < 45) {
+            return 0;
+        }
+        if (tempC < 60) {
+            return 1;
+        }
+        if (tempC < 75) {
+            return 2;
+        }
+        return 3;
+    }
+
+    // One "DF|<dir>|<name>|<cur>|<max>|<min>|<load>" line per
+    // devfreq node from the root batch dump, parsed to rows of
+    // {dir, name, curHz, maxHz, minHz, loadRaw} ("" when a node did
+    // not answer). Non-DF lines are ignored.
+    public static List<String[]> parseDevfreqRows(String dump) {
+        List<String[]> out = new ArrayList<>();
+        if (dump == null) {
+            return out;
+        }
+        for (String line : dump.split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("DF|")) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\|", -1);
+            if (parts.length < 7) {
+                continue;
+            }
+            out.add(new String[]{parts[1], parts[2], parts[3],
+                    parts[4], parts[5], parts[6]});
+        }
+        return out;
+    }
+
+    // The devfreq row that belongs to the GPU: the first whose dir
+    // or name mentions the GPU (same keywords as the plain sysfs
+    // discovery), else the first row with a readable frequency,
+    // else -1.
+    public static int pickGpuDevfreqRow(List<String[]> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            String hay = (rows.get(i)[0] + " " + rows.get(i)[1])
+                    .toLowerCase(Locale.US);
+            if (hay.contains("gpu") || hay.contains("mali")
+                    || hay.contains("kgsl") || hay.contains("ged")
+                    || hay.contains("gpufreq")) {
+                return i;
+            }
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            Long cur = parseRawLong(rows.get(i)[2]);
+            if (cur != null && cur > 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // The value of the first "KEY|value" line in a keyed dump, or
+    // null. Empty values count as missing.
+    public static String keyedValue(String dump, String key) {
+        if (dump == null || key == null) {
+            return null;
+        }
+        String prefix = key + "|";
+        for (String line : dump.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith(prefix)) {
+                return cleanNodeText(trimmed.substring(prefix.length()));
+            }
+        }
+        return null;
+    }
+
+    // A GPU load node value as a percent: 0..100 as-is, 101..1000
+    // read as per-mille (a few drivers report tenths of a percent).
+    // Null on anything else.
+    public static Integer parseGpuLoadValue(String raw) {
+        Long value = parseRawLong(raw);
+        if (value == null) {
+            return null;
+        }
+        if (value >= 0 && value <= 100) {
+            return value.intValue();
+        }
+        if (value > 100 && value <= 1000) {
+            return (int) (value / 10);
+        }
+        return null;
+    }
 }

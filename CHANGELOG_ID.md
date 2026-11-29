@@ -2,6 +2,12 @@
 
 # Catatan Rilis
 
+## 6.4.1
+- Info Perangkat sekarang tampil seperti konsol gaming: gauge CPU besar, grafik beban langsung, bar per core dan kartu-kartu.
+- Lebih banyak bacaan yang muncul di HP MediaTek: model GPU, governor, kernel, ZRAM dan kecepatan link.
+- Bacaan makin akurat kalau root tersedia.
+- Bisa dipasang di atas 6.4.0, tidak perlu uninstall.
+
 ## 6.4.0
 - Layar Info Perangkat baru: CPU per core langsung, beban GPU, memori, penyimpanan, layar, jaringan, sensor, codec dan DRM.
 - Angka baterai sekarang lebih akurat: kapasitas nyata, arus, suhu dan sinyal.
